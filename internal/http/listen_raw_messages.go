@@ -74,7 +74,7 @@ func (h *ListenRawMessagesHandler) handleList(w http.ResponseWriter, r *http.Req
 		opts.ExtractionStatus = v
 	}
 	if v := r.URL.Query().Get("limit"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 200 {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 300 {
 			opts.Limit = n
 		}
 	}

@@ -43,7 +43,8 @@
     "embeddingEmbedded": "Embedded"
   },
   "pagination": {
-    "page": "Page {{current}} of {{total}}"
+    "page": "Page {{current}} of {{total}}",
+    "perPage": "{{count}} / page"
   },
   "actions": {
     "resetToPending": "Reset to Pending",

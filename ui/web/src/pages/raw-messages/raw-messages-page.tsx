@@ -24,7 +24,7 @@ import type { RawMessage } from "./hooks/use-raw-messages";
 import { RawMessageDetailDialog } from "./raw-message-detail-dialog";
 import { scopePrefillFromSelection, scopeHasInput } from "./scope-helpers";
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE_OPTIONS = [50, 100, 200, 300] as const;
 
 export function RawMessagesPage() {
   const { t } = useTranslation("raw-messages");
@@ -35,6 +35,7 @@ export function RawMessagesPage() {
   const spinning = useMinLoading(loading);
   const showSkeleton = useDeferredLoading(loading && messages.length === 0);
   const [offset, setOffset] = useState(0);
+  const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_OPTIONS[0]);
   const [showFilters, setShowFilters] = useState(false);
   const [selectedMsg, setSelectedMsg] = useState<RawMessage | null>(null);
 
@@ -128,7 +129,7 @@ export function RawMessagesPage() {
       chat?: string;
       sender?: string;
       body?: string;
-    } = { limit: PAGE_SIZE, offset };
+    } = { limit: pageSize, offset };
     if (filterStatus !== "all") params.extraction_status = filterStatus;
     if (filterChannel) params.channelName = filterChannel;
     if (filterAgentId !== "__all__") params.agentId = filterAgentId;
@@ -139,6 +140,7 @@ export function RawMessagesPage() {
     loadMessages(params);
   }, [
     offset,
+    pageSize,
     filterStatus,
     filterAgentId,
     filterChannel,
@@ -217,7 +219,7 @@ export function RawMessagesPage() {
       chat?: string;
       sender?: string;
       body?: string;
-    } = { limit: PAGE_SIZE, offset };
+    } = { limit: pageSize, offset };
     if (filterStatus !== "all") params.extraction_status = filterStatus;
     if (filterChannel) params.channelName = filterChannel;
     if (filterAgentId !== "__all__") params.agentId = filterAgentId;
@@ -226,6 +228,11 @@ export function RawMessagesPage() {
     if (searchSenderQ) params.sender = searchSenderQ;
     if (searchBodyQ) params.body = searchBodyQ;
     loadMessages(params);
+  };
+
+  const handlePageSizeChange = (size: number) => {
+    setPageSize(size);
+    setOffset(0);
   };
 
   const handleResetToPending = async () => {
@@ -296,8 +303,8 @@ export function RawMessagesPage() {
     }
   };
 
-  const totalPages = Math.ceil(total / PAGE_SIZE);
-  const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
+  const totalPages = Math.ceil(total / pageSize);
+  const currentPage = Math.floor(offset / pageSize) + 1;
   const allSelected = filtered.length > 0 && selectedIds.size === filtered.length;
 
   return (
@@ -592,33 +599,47 @@ export function RawMessagesPage() {
               </table>
             </div>
 
-            {totalPages > 1 && (
-              <div className="mt-3 flex items-center justify-between">
-                <span className="text-xs text-muted-foreground">
-                  {t("pagination.page", { current: currentPage, total: totalPages })}
-                </span>
-                <div className="flex gap-1">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-7 text-xs"
-                    disabled={offset === 0}
-                    onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-                  >
-                    {tc("previous")}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-7 text-xs"
-                    disabled={offset + PAGE_SIZE >= total}
-                    onClick={() => setOffset(offset + PAGE_SIZE)}
-                  >
-                    {tc("next")}
-                  </Button>
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <select
+                value={pageSize}
+                onChange={(e) => handlePageSizeChange(Number(e.target.value))}
+                className="h-7 rounded-md border bg-background px-2 text-xs text-base md:text-xs"
+                aria-label={t("pagination.perPage", { count: pageSize })}
+              >
+                {PAGE_SIZE_OPTIONS.map((size) => (
+                  <option key={size} value={size}>
+                    {t("pagination.perPage", { count: size })}
+                  </option>
+                ))}
+              </select>
+              {totalPages > 1 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {t("pagination.page", { current: currentPage, total: totalPages })}
+                  </span>
+                  <div className="flex gap-1">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      disabled={offset === 0}
+                      onClick={() => setOffset(Math.max(0, offset - pageSize))}
+                    >
+                      {tc("previous")}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      disabled={offset + pageSize >= total}
+                      onClick={() => setOffset(offset + pageSize)}
+                    >
+                      {tc("next")}
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </>
         )}
       </div>

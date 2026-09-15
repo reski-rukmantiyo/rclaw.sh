@@ -43,7 +43,8 @@
     "embeddingEmbedded": "Đã nhúng"
   },
   "pagination": {
-    "page": "Trang {{current}} / {{total}}"
+    "page": "Trang {{current}} / {{total}}",
+    "perPage": "{{count}} / trang"
   },
   "actions": {
     "resetToPending": "Đặt lại thành Chờ xử lý",

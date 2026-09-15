@@ -43,7 +43,8 @@
     "embeddingEmbedded": "已嵌入"
   },
   "pagination": {
-    "page": "第 {{current}} 页 / 共 {{total}} 页"
+    "page": "第 {{current}} 页 / 共 {{total}} 页",
+    "perPage": "{{count}} 条/页"
   },
   "actions": {
     "resetToPending": "重置为待处理",
