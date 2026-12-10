@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -17,11 +18,12 @@ import (
 
 // protectedFileSet defines files that require group file writer permission in group chats.
 // These files control the agent's identity and behavior — only allowlisted users can modify them.
+// USER.md and SENDER.md are not here: they are profile notes the agent keeps
+// about the group and the sender, not agent configuration (SRS 016 FR-04).
 var protectedFileSet = map[string]bool{
 	bootstrap.SoulFile:           true,
 	bootstrap.IdentityFile:       true,
 	bootstrap.AgentsFile:         true,
-	bootstrap.UserFile:           true,
 	bootstrap.UserPredefinedFile: true,
 	bootstrap.CapabilitiesFile:  true,
 }
@@ -34,6 +36,7 @@ var contextFileSet = map[string]bool{
 	bootstrap.IdentityFile:       true,
 	bootstrap.UserFile:           true,
 	bootstrap.UserPredefinedFile: true,
+	bootstrap.SenderFile:         true,       // group chats: the current sender's own USER.md
 	bootstrap.BootstrapFile:      true,       // first-run file (deleted after completion)
 	bootstrap.HeartbeatFile:      true,       // agent-level heartbeat checklist
 	bootstrap.CapabilitiesFile:  true,       // domain expertise (evolvable when self_evolve=true)
@@ -119,6 +122,19 @@ func (b *ContextFileInterceptor) ReadFile(ctx context.Context, path string) (str
 	agentID := store.AgentIDFromContext(ctx)
 	if agentID == uuid.Nil {
 		return "", false, nil // no agent context
+	}
+
+	if fileName == bootstrap.SenderFile {
+		senderUserID, err := senderProfileUserID(ctx)
+		if err != nil {
+			return "", true, err
+		}
+		content, handled, err := b.readUserFile(ctx, agentID, senderUserID, bootstrap.UserFile)
+		if err != nil || content != "" {
+			return content, handled, err
+		}
+		tmpl, _ := bootstrap.ReadTemplate(bootstrap.UserFile)
+		return tmpl, true, nil
 	}
 
 	userID := store.UserIDFromContext(ctx)
@@ -207,29 +223,40 @@ func (b *ContextFileInterceptor) WriteFile(ctx context.Context, path, content st
 	userID := store.UserIDFromContext(ctx)
 	agentType := store.AgentTypeFromContext(ctx)
 
+	// SENDER.md: the current group sender's own profile, stored as their USER.md row.
+	if fileName == bootstrap.SenderFile {
+		senderUserID, err := senderProfileUserID(ctx)
+		if err != nil {
+			return true, err
+		}
+		err = b.agentStore.SetUserContextFile(ctx, agentID, senderUserID, bootstrap.UserFile, content)
+		if err == nil {
+			b.invalidateUser(agentID, senderUserID)
+			slog.Info("context.profile_write", "agent_id", agentID, "file", fileName,
+				"target_user", senderUserID, "group", userID)
+		}
+		return true, err
+	}
+	if fileName == bootstrap.UserFile && isGroupScopedUserID(userID) {
+		slog.Info("context.profile_write", "agent_id", agentID, "file", fileName,
+			"target_user", userID, "sender", store.SenderIDFromContext(ctx))
+	}
+
 	// Permission check: protected files in group context require allowlist membership.
-	// Exception: during bootstrap onboarding (BOOTSTRAP.md still exists for this user),
-	// USER.md writes are allowed so the bot can complete the first-run ritual.
-	if (strings.HasPrefix(userID, "group:") || strings.HasPrefix(userID, "guild:")) && protectedFileSet[fileName] {
-		skipCheck := false
-		if fileName == bootstrap.UserFile && b.hasBootstrapFile(ctx, agentID, userID) {
-			skipCheck = true // onboarding in progress — allow USER.md write
-		}
-		if !skipCheck {
-			senderID := store.SenderIDFromContext(ctx)
-			if senderID != "" && b.permStore != nil {
-				numericID := strings.SplitN(senderID, "|", 2)[0]
-				allowed, err := b.permStore.CheckPermission(ctx, agentID, userID, store.ConfigTypeFileWriter, numericID)
-				if err != nil {
-					slog.Warn("security.group_file_writer_check_failed",
-						"error", err, "sender", numericID, "file", fileName, "group", userID)
-					// fail open: allow write if check fails
-				} else if !allowed {
-					return true, fmt.Errorf("permission denied: you are not authorized to modify %s in this group. Ask a group file writer to add you with /addwriter", fileName)
-				}
+	if isGroupScopedUserID(userID) && protectedFileSet[fileName] {
+		senderID := store.SenderIDFromContext(ctx)
+		if senderID != "" && b.permStore != nil {
+			numericID := strings.SplitN(senderID, "|", 2)[0]
+			allowed, err := b.permStore.CheckPermission(ctx, agentID, userID, store.ConfigTypeFileWriter, numericID)
+			if err != nil {
+				slog.Warn("security.group_file_writer_check_failed",
+					"error", err, "sender", numericID, "file", fileName, "group", userID)
+				// fail open: allow write if check fails
+			} else if !allowed {
+				return true, fmt.Errorf("permission denied: you are not authorized to modify %s in this group. Ask a group file writer to add you with /addwriter", fileName)
 			}
-			// senderID empty or no permStore = system context (cron, subagent) → fail open
 		}
+		// senderID empty or no permStore = system context (cron, subagent) → fail open
 	}
 
 	// BOOTSTRAP.md deletion: empty content = first-run completed → delete row.
@@ -432,14 +459,6 @@ func (b *ContextFileInterceptor) InvalidateAll() {
 	b.userCache.Clear(ctx)
 }
 
-// hasBootstrapFile checks if BOOTSTRAP.md still exists in user_context_files,
-// indicating the user is still in onboarding. Used to exempt USER.md writes
-// from group permission checks during the first-run ritual.
-func (b *ContextFileInterceptor) hasBootstrapFile(ctx context.Context, agentID uuid.UUID, userID string) bool {
-	content, _, err := b.readUserFile(ctx, agentID, userID, bootstrap.BootstrapFile)
-	return err == nil && content != ""
-}
-
 // InvalidateUser clears the per-user cache for a specific agent+user combination.
 func (b *ContextFileInterceptor) InvalidateUser(agentID uuid.UUID, userID string) {
 	b.invalidateUser(agentID, userID)
@@ -461,4 +480,23 @@ func normalizeToRelative(path, workspace string) string {
 		return path // outside workspace, return as-is
 	}
 	return rel
+}
+
+// errSenderProfileUnavailable is returned for SENDER.md outside a group turn
+// with a known sender (DM, cron, subagent).
+var errSenderProfileUnavailable = errors.New("permission denied: SENDER.md is only available in a group message with a known sender")
+
+// isGroupScopedUserID reports whether a context user ID is a shared group scope.
+func isGroupScopedUserID(userID string) bool {
+	return strings.HasPrefix(userID, "group:") || strings.HasPrefix(userID, "guild:")
+}
+
+// senderProfileUserID returns the per-user ID whose USER.md backs SENDER.md:
+// the current sender in a group turn, with any "|username" suffix removed.
+func senderProfileUserID(ctx context.Context) (string, error) {
+	senderID := store.SenderIDFromContext(ctx)
+	if !isGroupScopedUserID(store.UserIDFromContext(ctx)) || senderID == "" {
+		return "", errSenderProfileUnavailable
+	}
+	return strings.SplitN(senderID, "|", 2)[0], nil
 }

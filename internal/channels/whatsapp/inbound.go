@@ -30,15 +30,8 @@ func (c *Channel) handleIncomingMessage(evt *events.Message) {
 		return
 	}
 
-	senderJID := evt.Info.Sender
+	senderJID := normalizeSenderJID(evt.Info)
 	chatJID := evt.Info.Chat
-
-	// WhatsApp uses dual identity: phone JID (@s.whatsapp.net) and LID (@lid).
-	// Groups may use LID addressing. Normalize to phone JID for consistent
-	// policy checks, pairing lookups, allowlists, and contact collection.
-	if evt.Info.AddressingMode == types.AddressingModeLID && !evt.Info.SenderAlt.IsEmpty() {
-		senderJID = evt.Info.SenderAlt
-	}
 
 	senderID := senderJID.String()
 	chatID := chatJID.String()
@@ -571,4 +564,18 @@ func groupKeys(m map[string]*config.WhatsAppGroupConfig) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// normalizeSenderJID returns the one identity used for a WhatsApp sender.
+// WhatsApp uses dual identity: phone JID (@s.whatsapp.net) and LID (@lid).
+// Groups may use LID addressing. Normalize to phone JID for consistent
+// policy checks, pairing lookups, allowlists, and contact collection.
+// The device suffix (":18" in "123:18@lid") is dropped so every linked device
+// of one person maps to the same user, session, and USER.md.
+func normalizeSenderJID(info types.MessageInfo) types.JID {
+	sender := info.Sender
+	if info.AddressingMode == types.AddressingModeLID && !info.SenderAlt.IsEmpty() {
+		sender = info.SenderAlt
+	}
+	return sender.ToNonAD()
 }

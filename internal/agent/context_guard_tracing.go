@@ -62,7 +62,7 @@ func emitContextGuardSpan(
 		"message_preview":   tracing.TruncateMid(message, 500),
 		"scope":             cfg.ScopeDescription,
 		"rules_count":       len(cfg.Rules),
-		"max_history_turns": cfg.MaxHistoryTurns,
+		"max_history_turns": effectiveGuardMaxHistory(cfg),
 	}
 
 	// Response metadata.

@@ -102,15 +102,29 @@ func (s *ThinkStage) Execute(ctx context.Context, state *RunState) error {
 	truncated := len(resp.ToolCalls) > 0 && (resp.FinishReason == "length" ||
 		(resp.FinishReason == "tool_calls" && toolCallsHaveMissingRequiredArgs(resp.ToolCalls)))
 	parseErr := !truncated && toolCallsHaveParseErrors(resp.ToolCalls)
-	if truncated || parseErr {
+	// Some OpenAI-compatible servers (local llama.cpp-style backends) report
+	// finish_reason=tool_calls but drop a tool call they could not parse, leaving
+	// no calls and no text. Treated as a final answer, the user would get "...".
+	lostToolCall := len(resp.ToolCalls) == 0 && resp.FinishReason == "tool_calls" &&
+		strings.TrimSpace(resp.Content) == ""
+	if truncated || parseErr || lostToolCall {
 		state.Think.TruncRetries++
+		if lostToolCall {
+			slog.Warn("pipeline think: tool_calls finish with no tool calls and no content, retrying",
+				"run_id", state.RunID, "attempt", state.Think.TruncRetries)
+		}
 		if state.Think.TruncRetries >= maxTruncRetries {
 			s.result = AbortRun
 			return nil
 		}
 		hint := "[System] Your output was truncated because it exceeded max_tokens. Your tool call arguments were incomplete. Please retry with shorter content — split large writes into multiple smaller calls."
-		if parseErr {
+		switch {
+		case parseErr:
 			hint = "[System] One or more tool call arguments were malformed (truncated JSON). Please retry with shorter content."
+		case lostToolCall:
+			hint = "[System] Your last tool call could not be read and was dropped. Call the tool again using the standard tool-call format with valid JSON arguments, then reply to the user."
+			state.Messages.AppendPending(providers.Message{Role: "user", Content: hint})
+			return nil
 		}
 		state.Messages.AppendPending(providers.Message{Role: "assistant", Content: resp.Content})
 		state.Messages.AppendPending(providers.Message{Role: "user", Content: hint})

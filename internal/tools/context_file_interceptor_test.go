@@ -21,6 +21,8 @@ type stubAgentStore struct {
 	agentCallsN   atomic.Int32 // counts GetAgentContextFiles calls
 	setAgentCallN atomic.Int32
 	setUserCallN  atomic.Int32
+	lastUserID    string // user_id of the last SetUserContextFile call
+	lastFileName  string // file name of the last SetUserContextFile call
 }
 
 func (s *stubAgentStore) GetAgentContextFiles(_ context.Context, _ uuid.UUID) ([]store.AgentContextFileData, error) {
@@ -34,8 +36,9 @@ func (s *stubAgentStore) SetAgentContextFile(_ context.Context, _ uuid.UUID, _, 
 func (s *stubAgentStore) GetUserContextFiles(_ context.Context, _ uuid.UUID, _ string) ([]store.UserContextFileData, error) {
 	return s.userFiles, nil
 }
-func (s *stubAgentStore) SetUserContextFile(_ context.Context, _ uuid.UUID, _, _, _ string) error {
+func (s *stubAgentStore) SetUserContextFile(_ context.Context, _ uuid.UUID, userID, fileName, _ string) error {
 	s.setUserCallN.Add(1)
+	s.lastUserID, s.lastFileName = userID, fileName
 	return nil
 }
 func (s *stubAgentStore) DeleteUserContextFile(_ context.Context, _ uuid.UUID, _, _ string) error {

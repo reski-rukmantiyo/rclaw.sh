@@ -51,6 +51,15 @@ func parseTTL(s string) time.Duration {
 func (s *PruneStage) Execute(ctx context.Context, state *RunState) error {
 	s.result = Continue
 
+	// PruneStage runs after ThinkStage, so it prepares history for the NEXT LLM call.
+	// A final answer (no tool calls) means there is no next call: pruning would only
+	// cost a memory flush + compaction, and an AbortRun here would skip ObserveStage
+	// and drop the answer (delivered as "..."). Post-run summarization still trims
+	// the persisted session.
+	if resp := state.Think.LastResponse; resp != nil && len(resp.ToolCalls) == 0 {
+		return nil
+	}
+
 	// Compute budget using the effective context window for this run's model.
 	// ContextStage resolves EffectiveContextWindow once per run via ModelRegistry;
 	// if zero (unknown model, registry not wired) fall back to the pipeline-wide

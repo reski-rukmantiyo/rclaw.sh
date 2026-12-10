@@ -176,6 +176,14 @@ func (l *Loop) buildMessages(ctx context.Context, history []providers.Message, s
 		contextFiles = filtered
 	}
 
+	// Group turns: add the current sender's own profile as SENDER.md.
+	// Runs before the mode filter so modes that drop USER.md drop it too.
+	if peerKind == "group" {
+		if sender, ok := l.loadSenderProfile(ctx); ok {
+			contextFiles = append(contextFiles, sender)
+		}
+	}
+
 	// Mode-aware context file filtering: each mode loads different files.
 	if allowlist := bootstrap.ModeAllowlist(string(mode)); allowlist != nil {
 		filtered := make([]bootstrap.ContextFile, 0, len(contextFiles))
@@ -325,6 +333,31 @@ func (l *Loop) resolveContextFiles(ctx context.Context, userID string) []bootstr
 		}
 	}
 	return merged
+}
+
+// loadSenderProfile returns the current group sender's USER.md as SENDER.md.
+// It falls back to the blank USER.md template when the sender has no row yet,
+// and reports false when there is no sender (cron, subagent, system runs).
+func (l *Loop) loadSenderProfile(ctx context.Context) (bootstrap.ContextFile, bool) {
+	senderID := store.SenderIDFromContext(ctx)
+	if senderID == "" || l.contextFileLoader == nil {
+		return bootstrap.ContextFile{}, false
+	}
+	senderUserID := strings.SplitN(senderID, "|", 2)[0]
+	content := ""
+	for _, f := range l.contextFileLoader(ctx, l.agentUUID, senderUserID, l.agentType) {
+		if f.Path == bootstrap.UserFile {
+			content = f.Content
+			break
+		}
+	}
+	if content == "" {
+		content, _ = bootstrap.ReadTemplate(bootstrap.UserFile)
+	}
+	if content == "" {
+		return bootstrap.ContextFile{}, false
+	}
+	return bootstrap.ContextFile{Path: bootstrap.SenderFile, Content: content}, true
 }
 
 // mergeContextFallback adds fallback (in-memory) files into contextFiles,

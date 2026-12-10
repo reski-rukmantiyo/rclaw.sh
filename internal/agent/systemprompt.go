@@ -329,13 +329,36 @@ func BuildSystemPrompt(cfg SystemPromptConfig) string {
 			"",
 		)
 	} else if content := findContextFileContent(cfg.ContextFiles, bootstrap.UserFile); content != "" && !isUserFilePopulated(content) {
-		// BOOTSTRAP.md already cleaned up but USER.md is still blank — persistent nudge
+		// BOOTSTRAP.md already cleaned up but USER.md is still blank — persistent nudge.
+		// In a group, USER.md describes the group, not a person.
+		if cfg.PeerKind == "group" {
+			lines = append(lines,
+				"## GROUP PROFILE INCOMPLETE",
+				"",
+				"USER.md is this group's profile and hasn't been filled in yet.",
+				"From the conversation, note what the group is for and who is in it.",
+				"Put the group's name in the Name field.",
+				"Once you know this, silently call write_file to update USER.md.",
+				"",
+			)
+		} else {
+			lines = append(lines,
+				"## USER PROFILE INCOMPLETE",
+				"",
+				"USER.md exists but hasn't been filled in yet.",
+				"During conversation, naturally learn the user's name, language, and timezone.",
+				"Once you have this info, silently call write_file to update USER.md with their details.",
+				"",
+			)
+		}
+	}
+	if content := findContextFileContent(cfg.ContextFiles, bootstrap.SenderFile); content != "" && !isUserFilePopulated(content) {
 		lines = append(lines,
-			"## USER PROFILE INCOMPLETE",
+			"## SENDER PROFILE INCOMPLETE",
 			"",
-			"USER.md exists but hasn't been filled in yet.",
-			"During conversation, naturally learn the user's name, language, and timezone.",
-			"Once you have this info, silently call write_file to update USER.md with their details.",
+			"SENDER.md is the profile of the person who sent the current message, and it hasn't been filled in yet.",
+			"Learn their name and what to call them from what they say. Do not ask personal questions in the group.",
+			"Once you know this, silently call write_file to update SENDER.md.",
 			"",
 		)
 	}

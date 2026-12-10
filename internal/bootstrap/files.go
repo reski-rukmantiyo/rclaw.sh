@@ -27,6 +27,9 @@ const (
 	IdentityFile       = "IDENTITY.md"
 	UserFile           = "USER.md"
 	UserPredefinedFile = "USER_PREDEFINED.md"
+	// SenderFile is a virtual name used in group chats. It maps to the
+	// current sender's own per-user USER.md row (see SRS 016).
+	SenderFile = "SENDER.md"
 	BootstrapFile      = "BOOTSTRAP.md"
 	CapabilitiesFile  = "CAPABILITIES.md"
 	AgentsCoreFile    = "AGENTS_CORE.md"
