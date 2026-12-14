@@ -120,7 +120,7 @@ func userSlotKey(tenantID uuid.UUID, serverName string) string {
 // Acquire returns a shared connection for the named server scoped to a tenant.
 // If no connection exists, it connects using the provided config.
 // Blocks up to AcquireTimeout if pool is at MaxSize.
-func (p *Pool) Acquire(ctx context.Context, tenantID, serverID uuid.UUID, name, transportType, command string, args []string, env map[string]string, url string, headers map[string]string, timeoutSec int) (*poolEntry, error) {
+func (p *Pool) Acquire(ctx context.Context, tenantID, serverID uuid.UUID, name, transportType, command string, args []string, env map[string]string, url string, headers map[string]string, timeoutSec int, hs healthSettings) (*poolEntry, error) {
 	key := poolKey(tenantID, name)
 
 	p.mu.Lock()
@@ -170,6 +170,7 @@ func (p *Pool) Acquire(ctx context.Context, tenantID, serverID uuid.UUID, name, 
 	ss.cancel = hcancel
 	ss.serverID = serverID
 	ss.tenantID = tenantID
+	ss.applyHealthSettings(hs)
 	go p.poolHealthLoop(hctx, ss)
 
 	entry := &poolEntry{
@@ -186,7 +187,7 @@ func (p *Pool) Acquire(ctx context.Context, tenantID, serverID uuid.UUID, name, 
 	if existing, ok := p.servers[key]; ok && existing.state.connected.Load() {
 		p.mu.Unlock()
 		hcancel()
-		_ = ss.client.Close()
+		_ = ss.clientPtr.Load().Close()
 		// Return our extra slot
 		select {
 		case <-p.slot:
@@ -279,7 +280,7 @@ func (p *Pool) AcquireUser(ctx context.Context, tenantID uuid.UUID, name, userID
 	if existing, ok := p.userServers[key]; ok && existing.state.connected.Load() {
 		p.mu.Unlock()
 		hcancel()
-		_ = ss.client.Close()
+		_ = ss.clientPtr.Load().Close()
 		// Return our extra slot
 		select {
 		case <-sem:
@@ -572,8 +573,8 @@ func (p *Pool) evictOldestIdleLocked() bool {
 		if entry.state.cancel != nil {
 			entry.state.cancel()
 		}
-		if entry.state.client != nil {
-			_ = entry.state.client.Close()
+		if c := entry.state.clientPtr.Load(); c != nil {
+			_ = c.Close()
 		}
 		delete(p.userServers, oldestKey)
 		for slotKey, sem := range p.userSlots {
@@ -590,8 +591,8 @@ func (p *Pool) evictOldestIdleLocked() bool {
 		if entry.state.cancel != nil {
 			entry.state.cancel()
 		}
-		if entry.state.client != nil {
-			_ = entry.state.client.Close()
+		if c := entry.state.clientPtr.Load(); c != nil {
+			_ = c.Close()
 		}
 		delete(p.servers, oldestKey)
 		select {
@@ -662,7 +663,7 @@ func (p *Pool) poolHealthLoop(ctx context.Context, ss *serverState) {
 			return
 		case <-ticker.C:
 			start := time.Now()
-			err := ss.client.Ping(ctx)
+			err := ss.clientPtr.Load().Ping(ctx)
 			latencyMs := int(time.Since(start).Milliseconds())
 			if err != nil {
 				if isMethodNotFound(err) {
@@ -736,7 +737,7 @@ func poolUserHealthLoop(ctx context.Context, ss *serverState) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := ss.client.Ping(ctx); err != nil {
+			if err := ss.clientPtr.Load().Ping(ctx); err != nil {
 				if isMethodNotFound(err) {
 					ss.connected.Store(true)
 					ss.mu.Lock()

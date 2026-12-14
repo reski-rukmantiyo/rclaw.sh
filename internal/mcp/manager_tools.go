@@ -80,8 +80,8 @@ func (m *Manager) unregisterAllTools() {
 			if ss.cancel != nil {
 				ss.cancel()
 			}
-			if ss.client != nil {
-				_ = ss.client.Close()
+			if c := ss.clientPtr.Load(); c != nil {
+				_ = c.Close()
 			}
 			for _, toolName := range ss.toolNames {
 				m.registry.Unregister(toolName)
