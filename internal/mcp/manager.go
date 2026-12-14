@@ -133,25 +133,22 @@ type HealthCheckWriter interface {
 
 // serverState tracks a single MCP server connection.
 //
-// Dual-pointer design for the MCP client:
-//   - client: direct pointer used by healthLoop (single goroutine, no contention).
-//   - clientPtr: atomic pointer shared with all BridgeTools via NewBridgeTool.
-//     BridgeTools call clientPtr.Load() in Execute for race-safe access.
-//
-// On reconnect, fullReconnect() updates BOTH: ss.client for healthLoop and
-// ss.clientPtr.Store() for BridgeTools. The old client is closed AFTER the swap.
+// clientPtr is the only client reference. Health loops, BridgeTools and
+// reconnects run on different goroutines, so every access goes through
+// clientPtr.Load(). On reconnect, the old client is closed AFTER the swap.
 type serverState struct {
 	name       string
 	transport  string
 	serverID   uuid.UUID // DB server UUID (zero for config-based servers)
 	tenantID   uuid.UUID // tenant scope (zero for config-based servers)
-	client     *mcpclient.Client               // direct ref for health checks (single-goroutine access)
-	clientPtr  atomic.Pointer[mcpclient.Client] // shared atomic ref for BridgeTools (multi-goroutine safe)
+	clientPtr  atomic.Pointer[mcpclient.Client]
 	connected  atomic.Bool
 	toolNames  []string // registered tool names in the registry
 	timeoutSec int
 	cancel     context.CancelFunc
 	conn       connParams // connection params for reconnect
+
+	reconnMu sync.Mutex // serializes fullReconnect between health loop and on-demand callers
 
 	mu              sync.Mutex
 	reconnAttempts  int
@@ -216,6 +213,16 @@ type healthSettings struct {
 	MaxReconnectAttempts int `json:"max_reconnect_attempts"`
 	ReconnectCooldown    int `json:"reconnect_cooldown"`
 	IdleTimeout          int `json:"idle_timeout"`
+}
+
+// applyHealthSettings must run before the server's health loop starts:
+// the loop reads these fields without a lock.
+func (ss *serverState) applyHealthSettings(hs healthSettings) {
+	ss.healthFailThreshold = hs.HealthFailThreshold
+	ss.healthCheckInterval = hs.HealthCheckInterval
+	ss.maxReconnectAttempts = hs.MaxReconnectAttempts
+	ss.reconnectCooldown = hs.ReconnectCooldown
+	ss.idleTimeout = hs.IdleTimeout
 }
 
 func parseHealthSettings(raw json.RawMessage) healthSettings {

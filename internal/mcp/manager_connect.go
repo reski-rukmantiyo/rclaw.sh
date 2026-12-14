@@ -84,7 +84,6 @@ func connectAndDiscover(ctx context.Context, name, transportType, command string
 	ss := &serverState{
 		name:       name,
 		transport:  transportType,
-		client:     client,
 		timeoutSec: timeoutSec,
 		conn: connParams{
 			command: command,
@@ -110,12 +109,7 @@ func (m *Manager) connectServer(ctx context.Context, name, transportType, comman
 	}
 
 	// Apply per-server health settings from settings JSON blob
-	hs := parseHealthSettings(settings)
-	ss.healthFailThreshold = hs.HealthFailThreshold
-	ss.healthCheckInterval = hs.HealthCheckInterval
-	ss.maxReconnectAttempts = hs.MaxReconnectAttempts
-	ss.reconnectCooldown = hs.ReconnectCooldown
-	ss.idleTimeout = hs.IdleTimeout
+	ss.applyHealthSettings(parseHealthSettings(settings))
 
 	// Register tools
 	registeredNames := m.registerBridgeTools(ss, mcpTools, name, toolPrefix, timeoutSec, serverID)
@@ -187,18 +181,10 @@ func (m *Manager) registerBridgeTools(ss *serverState, mcpTools []mcpgo.Tool, se
 // per-agent BridgeTools pointing to the shared client/connected pointers.
 // serverID is the MCP server UUID from DB.
 func (m *Manager) connectViaPool(ctx context.Context, tenantID uuid.UUID, name, transportType, command string, args []string, env map[string]string, url string, headers map[string]string, toolPrefix string, timeoutSec int, serverID uuid.UUID, settings json.RawMessage) error {
-	entry, err := m.pool.Acquire(ctx, tenantID, serverID, name, transportType, command, args, env, url, headers, timeoutSec)
+	entry, err := m.pool.Acquire(ctx, tenantID, serverID, name, transportType, command, args, env, url, headers, timeoutSec, parseHealthSettings(settings))
 	if err != nil {
 		return err
 	}
-
-	// Apply per-server health settings to the pool entry's serverState
-	hs := parseHealthSettings(settings)
-	entry.state.healthFailThreshold = hs.HealthFailThreshold
-	entry.state.healthCheckInterval = hs.HealthCheckInterval
-	entry.state.maxReconnectAttempts = hs.MaxReconnectAttempts
-	entry.state.reconnectCooldown = hs.ReconnectCooldown
-	entry.state.idleTimeout = hs.IdleTimeout
 
 	// Create per-agent BridgeTools from the pool's shared connection
 	registeredNames := m.registerPoolBridgeTools(entry, name, toolPrefix, timeoutSec, serverID)
@@ -241,14 +227,26 @@ func (m *Manager) connectViaPool(ctx context.Context, tenantID uuid.UUID, name, 
 // serverID is the MCP server UUID from DB.
 func (m *Manager) registerPoolBridgeTools(entry *poolEntry, serverName, toolPrefix string, timeoutSec int, serverID uuid.UUID) []string {
 	var registeredNames []string
+	ss := entry.state
 	markDisconnected := func() {
-		entry.state.connected.Store(false)
-		if c := entry.state.clientPtr.Load(); c != nil {
+		ss.connected.Store(false)
+		if c := ss.clientPtr.Load(); c != nil {
 			_ = c.Close()
 		}
 	}
+	// Reconnect on the next call instead of waiting for the health loop
+	// (healthFailThreshold pings, ~90s by default): a cron or heartbeat run
+	// has no human to retry, so every later call in the run would fail.
+	reconnect := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(ss.timeoutSec)*time.Second)
+		defer cancel()
+		if !fullReconnect(ctx, ss) {
+			return fmt.Errorf("server %q unavailable", ss.name)
+		}
+		return nil
+	}
 	for _, mcpTool := range entry.tools {
-		bt := NewBridgeTool(serverName, mcpTool, &entry.state.clientPtr, toolPrefix, timeoutSec, &entry.state.connected, serverID, m.grantChecker, nil, nil, markDisconnected)
+		bt := NewBridgeTool(serverName, mcpTool, &ss.clientPtr, toolPrefix, timeoutSec, &ss.connected, serverID, m.grantChecker, nil, reconnect, markDisconnected)
 
 		if _, exists := m.registry.Get(bt.Name()); exists {
 			slog.Warn("mcp.tool.name_collision",
@@ -329,7 +327,7 @@ func (m *Manager) healthLoop(ctx context.Context, ss *serverState) {
 			}
 
 			start := time.Now()
-			if err := ss.client.Ping(ctx); err != nil {
+			if err := ss.clientPtr.Load().Ping(ctx); err != nil {
 				if isMethodNotFound(err) {
 					ss.connected.Store(true)
 					ss.mu.Lock()
@@ -409,8 +407,6 @@ func (m *Manager) reconnectIfNeeded(ss *serverState) error {
 	if oldClient != nil {
 		_ = oldClient.Close()
 	}
-	ss.client = newSS.client
-
 	// Update tool clientPtr/connected to point to new state (they already point to ss fields)
 	ss.connected.Store(true)
 	ss.lastUsed.Store(time.Now().Unix())
@@ -478,7 +474,7 @@ func reconnectWithBackoff(ctx context.Context, ss *serverState, logPrefix string
 
 	// Fast path: ping existing client — works for transient network blips
 	// where the server-side session is still alive.
-	if err := ss.client.Ping(ctx); err == nil {
+	if err := ss.clientPtr.Load().Ping(ctx); err == nil {
 		ss.connected.Store(true)
 		ss.mu.Lock()
 		ss.reconnAttempts = 0
@@ -501,11 +497,17 @@ func reconnectWithBackoff(ctx context.Context, ss *serverState, logPrefix string
 //
 // The new client is created and validated FIRST, then swapped via clientPtr.Store()
 // so BridgeTools see the new client immediately. The old client is closed AFTER
-// the swap to avoid a window where ss.client points to a closed client.
+// the swap to avoid a window where clientPtr points to a closed client.
 //
 // NOTE: Does not re-discover tools (ListTools). If the MCP server restarts with
 // a different tool set, changes won't be reflected until the Manager reconnects.
 func fullReconnect(ctx context.Context, ss *serverState) bool {
+	ss.reconnMu.Lock()
+	defer ss.reconnMu.Unlock()
+	if ss.connected.Load() {
+		return true // another goroutine reconnected while we waited
+	}
+
 	slog.Info("mcp.full_reconnect", "server", ss.name, "transport", ss.transport)
 
 	newClient, err := createClient(ss.transport, ss.conn.command, ss.conn.args, ss.conn.env, ss.conn.url, ss.conn.headers)
@@ -534,9 +536,7 @@ func fullReconnect(ctx context.Context, ss *serverState) bool {
 
 	// Swap atomically: store new client, then close old.
 	// BridgeTools use clientPtr.Load() so they see the new client immediately.
-	oldClient := ss.client
-	ss.client = newClient
-	ss.clientPtr.Store(newClient)
+	oldClient := ss.clientPtr.Swap(newClient)
 	ss.connected.Store(true)
 	ss.mu.Lock()
 	ss.reconnAttempts = 0
