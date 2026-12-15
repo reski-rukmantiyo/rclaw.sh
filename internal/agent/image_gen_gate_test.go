@@ -108,8 +108,8 @@ func TestImageGenGate_FinalIteration_AllToolsStripped(t *testing.T) {
 	prov := &imageCapableProvider{imageGen: true}
 	l := buildImageGenLoop(true, prov)
 
-	// iteration == maxIter → final stripping path; gate never reached
-	defs, _, _ := l.buildFilteredTools(&RunRequest{}, false, 5, 5, nil)
+	// iteration == maxIter-1 (last 0-based iteration) → final stripping path; gate never reached
+	defs, _, _ := l.buildFilteredTools(&RunRequest{}, false, 4, 5, nil)
 
 	if len(defs) != 0 {
 		t.Errorf("final iteration must strip all tools; got %d: %v", len(defs), defs)
