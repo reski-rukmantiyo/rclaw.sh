@@ -51,7 +51,9 @@ func NewStoreGrantChecker(mcpStore store.MCPServerStore, msgBus *bus.MessageBus)
 	// Subscribe to cache invalidation events.
 	// When MCP grants are revoked/modified, the HTTP handler broadcasts to this topic.
 	if msgBus != nil {
-		msgBus.Subscribe(bus.TopicCacheMCP, func(event bus.Event) {
+		// Own subscriber ID: the bus keys subscribers by ID, and the agent
+		// router already subscribes as bus.TopicCacheMCP.
+		msgBus.Subscribe(bus.TopicCacheMCP+":grant_checker", func(event bus.Event) {
 			if event.Name == protocol.EventCacheInvalidate {
 				gc.cache.Clear()
 				slog.Debug("mcp.grant_checker.cache_cleared", "trigger", "bus_event")

@@ -199,7 +199,7 @@ func wireChannelEventSubscribers(
 	// Agent cache invalidation: refresh per-channel agent_key→UUID caches so renamed/recreated
 	// agents used by group agent_id overrides resolve without a full channel reload.
 	if channelMgr != nil {
-		msgBus.Subscribe(bus.TopicCacheAgent, func(event bus.Event) {
+		msgBus.Subscribe(bus.TopicCacheAgent+":channel_group_agents", func(event bus.Event) {
 			if event.Name != protocol.EventCacheInvalidate {
 				return
 			}

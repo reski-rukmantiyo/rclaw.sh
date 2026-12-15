@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nextlevelbuilder/goclaw/internal/bus"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
+	"github.com/nextlevelbuilder/goclaw/pkg/protocol"
 )
 
 // mockMCPStore implements store.MCPServerStore for testing.
@@ -195,5 +197,34 @@ func TestStoreGrantChecker_NilStore_AllowsAll(t *testing.T) {
 	// Nil store = config-path mode, skip check
 	if !gc.IsAllowed(ctx, uuid.New(), "user", uuid.New(), "any_tool") {
 		t.Error("expected true when store is nil (config-path mode)")
+	}
+}
+
+// A grant created after the checker cached "no access" must be honored once the
+// MCP cache-invalidate event is broadcast, even when other components subscribe
+// to MCP cache events on the same bus (as the gateway's agent router does).
+func TestStoreGrantChecker_BusInvalidateSurvivesOtherMCPSubscribers(t *testing.T) {
+	ctx := context.Background()
+	agentID := uuid.New()
+	serverID := uuid.New()
+	mockStore := &mockMCPStore{}
+	msgBus := bus.New()
+	defer msgBus.Close()
+
+	gc := NewStoreGrantChecker(mockStore, msgBus)
+	msgBus.Subscribe(bus.TopicCacheMCP, func(bus.Event) {})
+
+	if gc.IsAllowed(ctx, agentID, "user1", serverID, "get_cve") {
+		t.Fatal("expected deny before grant exists")
+	}
+
+	mockStore.accessible = []store.MCPAccessInfo{{Server: store.MCPServerData{BaseModel: store.BaseModel{ID: serverID}}}}
+	msgBus.Broadcast(bus.Event{
+		Name:    protocol.EventCacheInvalidate,
+		Payload: bus.CacheInvalidatePayload{Kind: bus.CacheKindMCP},
+	})
+
+	if !gc.IsAllowed(ctx, agentID, "user1", serverID, "get_cve") {
+		t.Fatal("grant created after cache fill is still denied after MCP cache invalidate")
 	}
 }

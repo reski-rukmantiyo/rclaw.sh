@@ -101,9 +101,13 @@ func (mb *MessageBus) GetHandler(channel string) (MessageHandler, bool) {
 }
 
 // Subscribe registers an event subscriber. Returns the subscriber ID for unsubscribe.
+// An existing subscriber with the same ID is replaced.
 func (mb *MessageBus) Subscribe(id string, handler EventHandler) {
 	mb.subMu.Lock()
 	defer mb.subMu.Unlock()
+	if _, exists := mb.subscribers[id]; exists {
+		slog.Warn("bus.subscriber_replaced", "id", id)
+	}
 	mb.subscribers[id] = handler
 }
 
