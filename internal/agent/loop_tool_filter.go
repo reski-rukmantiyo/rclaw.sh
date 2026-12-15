@@ -114,7 +114,8 @@ func (l *Loop) buildFilteredTools(req *RunRequest, hadBootstrap bool, iteration,
 
 	// Final iteration: strip all tools to force a text-only response.
 	// Without this the model may keep requesting tools and exit with "...".
-	if iteration == maxIter {
+	// iteration is 0-based (pipeline runs 0..maxIter-1), so the last call is maxIter-1.
+	if iteration >= maxIter-1 {
 		toolDefs = nil
 		messages = append(messages, providers.Message{
 			Role:    "user",
